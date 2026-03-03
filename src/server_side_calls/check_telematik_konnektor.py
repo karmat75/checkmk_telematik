@@ -45,7 +45,7 @@ def _agent_telematik_konnektor_arguments(
     command_arguments += ["-m", params.mandant]
     command_arguments += ["-c", params.clientsystem]
     command_arguments += ["-w", params.workplace]
-    if params.verify_ssl:
+    if params.verify_ssl is True:
         command_arguments += ["--ssl_verify"]
     if params.client_auth:
         if "cert_auth" in params.client_auth:
