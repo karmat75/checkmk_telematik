@@ -41,7 +41,8 @@ def _agent_telematik_konnektor_arguments(
 ) -> Iterator[SpecialAgentCommand]:
     command_arguments: list[str | Secret] = []
     command_arguments += ["-u", host_config.primary_ip_config.address or host_config.name]
-    command_arguments += ["-p", str(params.port)]
+    if params.port is not None:
+        command_arguments += ["-p", str(params.port)]
     command_arguments += ["-m", params.mandant]
     command_arguments += ["-c", params.clientsystem]
     command_arguments += ["-w", params.workplace]

@@ -151,8 +151,12 @@ def requestConnector():
     ``str``
         The http response text.
     """
-    return requests.get(f"https://{host}:{port}/connector.sds", verify=verify_ssl,
-                        cert=client_cert, auth=(username, password)).text
+    if port is None or (isinstance(port, str) and (port.strip() == "" or port.strip().lower() in {"none", "null"})):
+        return requests.get(f"https://{host}/connector.sds", verify=verify_ssl,
+                            cert=client_cert, auth=(username, password)).text
+    else:
+        return requests.get(f"https://{host}:{port}/connector.sds", verify=verify_ssl,
+                            cert=client_cert, auth=(username, password)).text
 
 
 def requestCards():
@@ -552,7 +556,7 @@ arg_parser.add_argument(
     '-u', '--url', help="IP address or FQDN of the Konnektor", required=True
 )
 arg_parser.add_argument(
-    '-p', '--port', help="Webinterface port", required=True
+    '-p', '--port', help="Webinterface port", required=False
 )
 arg_parser.add_argument(
     '-m', '--mandant', help="Mandant ID", required=True
