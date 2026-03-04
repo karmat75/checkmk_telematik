@@ -151,7 +151,7 @@ def requestConnector():
     ``str``
         The http response text.
     """
-    return requests.get(f"https://{host}:{port}/connector.sds", verify=verify_ssl,
+    return requests.get(f"{protokol}://{host}:{port}/connector.sds", verify=verify_ssl,
                         cert=client_cert, auth=(username, password)).text
 
 
@@ -503,11 +503,12 @@ def output(objects: list, sectionName: str):
 
 
 def main(args):
-    global verify_ssl, host, port, mandant, clientsystem, workplace, client_cert, debug
+    global verify_ssl, host, port, protokol, mandant, clientsystem, workplace, client_cert, debug
     global mandant_wide, endpoint_url_eventservice, endpoint_url_cardservice, username, password
     host = args.url
     mandant = args.mandant
     port = args.port
+    protokol = args.protocol
     clientsystem = args.clientsystem
     workplace = args.workplace
     debug = args.debug
@@ -548,6 +549,9 @@ def main(args):
 
 
 arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument(
+    '--protocol', help="Protocol to use (http or https)", default="https"
+)
 arg_parser.add_argument(
     '-u', '--url', help="IP address or FQDN of the Konnektor", required=True
 )

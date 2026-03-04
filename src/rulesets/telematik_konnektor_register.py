@@ -62,6 +62,13 @@ def _valuespec_special_agents_telematik_konnektor():
                 ),
                 required=False,
             ),
+            "protocol": DictElement(
+                parameter_form=String(
+                    title=Title("Protocol"),
+                    prefill=DefaultValue("https")
+                ),
+                required=False,
+            ),
             "client_auth": DictElement(
                 parameter_form= CascadingSingleChoice(
                     title=Title("Use client authentication"),

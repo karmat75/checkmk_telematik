@@ -28,6 +28,7 @@ from cmk.server_side_calls.v1 import (
 class Params(BaseModel):
     """Params validator"""
     port: int | None = None
+    protocol: str | None = None
     mandant: str | None = None
     clientsystem: str | None = None
     workplace: str | None = None
@@ -56,6 +57,10 @@ def _agent_telematik_konnektor_arguments(
             command_arguments += ['-password', params.client_auth[1]["password"].unsafe()]
     if params.mandant_wide:
         command_arguments += ["--mandant_wide"]
+    if params.protocol and params.protocol in ["http", "https"]:
+        command_arguments += ["--protocol", params.protocol]
+    else:
+        command_arguments += ["--protocol", "https"]
     yield SpecialAgentCommand(command_arguments=command_arguments)
 
 
