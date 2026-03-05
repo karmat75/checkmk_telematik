@@ -15,11 +15,14 @@
 # Boston, MA 02110-1301 USA.
 
 import argparse
+import os
+from typing import Any
 import requests
 import xml.etree.ElementTree as ET
 import urllib3
 import sys
 import urllib3.exceptions
+from urllib.parse import urlparse, urlunparse
 
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -27,7 +30,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 cardsXML = """<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/">
     <SOAP-ENV:Header/>
     <SOAP-ENV:Body>
-        <ns4:GetCards mandant-wide="%s" xmlns:ns2="http://ws.gematik.de/conn/ConnectorCommon/v5.0" xmlns:ns3="http://ws.gematik.de/tel/error/v2.0" xmlns:ns4="http://ws.gematik.de/conn/EventService/v7.2" xmlns:ns5="http://ws.gematik.de/conn/CardServiceCommon/v2.0" xmlns:ns6="http://ws.gematik.de/conn/CardService/v8.1" xmlns:ns7="http://ws.gematik.de/conn/ConnectorContext/v2.0" xmlns:ns8="http://ws.gematik.de/int/version/ProductInformation/v1.1" xmlns:ns9="http://ws.gematik.de/conn/CardTerminalInfo/v8.0">
+        <ns4:GetCards MandantWide="%s" xmlns:ns2="http://ws.gematik.de/conn/ConnectorCommon/v5.0" xmlns:ns3="http://ws.gematik.de/tel/error/v2.0" xmlns:ns4="http://ws.gematik.de/conn/EventService/v7.2" xmlns:ns5="http://ws.gematik.de/conn/CardServiceCommon/v2.0" xmlns:ns6="http://ws.gematik.de/conn/CardService/v8.1" xmlns:ns7="http://ws.gematik.de/conn/ConnectorContext/v2.0" xmlns:ns8="http://ws.gematik.de/int/version/ProductInformation/v1.1" xmlns:ns9="http://ws.gematik.de/conn/CardTerminalInfo/v8.0">
             <ns7:Context>
                 <ns2:MandantId>%s</ns2:MandantId>
                 <ns2:ClientSystemId>%s</ns2:ClientSystemId>
@@ -57,7 +60,7 @@ card_terminalXML = """<?xml version="1.0" encoding="UtF-8"?>
 <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <SOAP-ENV:Header/>
   <SOAP-ENV:Body>
-    <GetCardTerminals xmlns="http://ws.gematik.de/conn/EventService/v7.2" mandant-wide="%s">
+    <GetCardTerminals xmlns="http://ws.gematik.de/conn/EventService/v7.2" MandantWide="%s">
       <Context xmlns="http://ws.gematik.de/conn/ConnectorContext/v2.0">
         <MandantId xmlns="http://ws.gematik.de/conn/ConnectorCommon/v5.0">%s</MandantId>
         <ClientSystemId xmlns="http://ws.gematik.de/conn/ConnectorCommon/v5.0">%s</ClientSystemId>
@@ -151,8 +154,56 @@ def requestConnector():
     ``str``
         The http response text.
     """
-    return requests.get(f"https://{host}:{port}/connector.sds", verify=verify_ssl,
-                        cert=client_cert, auth=(username, password)).text
+    # remove port if not needed / empty
+    if port is None:
+        usedPort = ""
+    else:
+        usedPort = ":" + str(port)
+
+    # if default ports for http or https are used, the port can be omitted in the URL
+    if protocol == "https" and port == 443:
+        usedPort = ""
+
+    # if protocol is http and port 80 is used, the port can also be omitted
+    if protocol == "http" and port == 80:
+        usedPort = ""
+
+    # if ssl verification is not set, it gets disabled by default to avoid connection problems with self signed certificates. This can be enabled with the --ssl_verify flag
+    if verify_ssl is None:
+        usedVerify_ssl = False
+    else:
+        usedVerify_ssl = verify_ssl
+
+    use_client_cert = bool(client_cert) and len(client_cert) >= 2 and bool(client_cert[0]) and bool(client_cert[1])
+    use_basic_auth = (not use_client_cert) and bool((username or "").strip()) and bool((password or "").strip())
+
+    # mask the password for debug output, only showing last 3 characters if password is set
+    password_suffix = "" if password is None else str(password)[-3:]
+    masked_password = f"*******{password_suffix}"
+    masked_auth = (username, masked_password) if use_basic_auth else None
+
+    # mask the client certificate path for debug output, only showing the file name if set
+    cert_file_name = "" if not client_cert or client_cert[0] is None else os.path.basename(str(client_cert[0]))
+    cert_key_name = "" if not client_cert or len(client_cert) < 2 or client_cert[1] is None else os.path.basename(str(client_cert[1]))
+    masked_client_cert = (cert_file_name, cert_key_name) if use_client_cert else None
+
+    if debug is True:
+        print(f"Requesting {protocol}://{host}{usedPort}/connector.sds with cert {masked_client_cert} and auth {masked_auth}")
+
+    request_kwargs: dict[str, Any] = {
+        "verify": usedVerify_ssl,
+    }
+    if use_client_cert:
+        request_kwargs["cert"] = client_cert
+    elif use_basic_auth:
+        request_kwargs["auth"] = (username, password)
+
+    response_text = requests.get(f"{protocol}://{host}{usedPort}/connector.sds", **request_kwargs).text
+
+    # if debug is True:
+    #    print(f"--------Debug response from {protocol}://{host}{usedPort}/connector.sds--------\n" + response_text)
+
+    return response_text
 
 
 def requestCards():
@@ -225,16 +276,98 @@ def request(endpoint_url, data: str):
     """
     if debug is True:
         print(f"--------Debug request to {endpoint_url}--------\n" + data)
-    try:
-        response = requests.post(endpoint_url, headers={"Content-Type": "text/xml;charset=UTF-8"},
-                                 data=data, verify=verify_ssl, cert=client_cert, auth=(username, password))
-    except requests.ConnectionError:
-        sys.exit("Connection refused by Konnektor. Check your ip/port configuration or firewall.")
-    if response.status_code != 200:
-        sys.exit(f"Got no response from Konnektor. Calling function: {sys._getframe(1).f_code.co_name}, "
-                 f"HTTP code: {response.status_code}")
+
+    use_client_cert = bool(client_cert) and len(client_cert) >= 2 and bool(client_cert[0]) and bool(client_cert[1])
+    use_basic_auth = (not use_client_cert) and bool((username or "").strip()) and bool((password or "").strip())
+
+    password_suffix = "" if password is None else str(password)[-3:]
+    masked_password = f"*******{password_suffix}"
+    masked_auth = (username, masked_password) if use_basic_auth else None
+
+    cert_file_name = "" if not client_cert or client_cert[0] is None else os.path.basename(str(client_cert[0]))
+    cert_key_name = "" if not client_cert or len(client_cert) < 2 or client_cert[1] is None else os.path.basename(str(client_cert[1]))
+    masked_client_cert = (cert_file_name, cert_key_name) if use_client_cert else None
+
+    request_kwargs: dict[str, Any] = {
+        "verify": verify_ssl,
+    }
+    if use_client_cert:
+        request_kwargs["cert"] = client_cert
+    elif use_basic_auth:
+        request_kwargs["auth"] = (username, password)
+
     if debug is True:
-        print(f"--------Debug response from {endpoint_url}--------\n" + response.text)
+        print(f"--------Debug request options--------\nverify={verify_ssl}, cert={masked_client_cert}, auth={masked_auth}")
+
+    if not endpoint_url:
+        sys.exit("No service endpoint found in connector.sds for the requested service.")
+
+    parsed_endpoint_url = urlparse(endpoint_url)
+    protocol_override_url = None
+    if allow_http_fallback is True and protocol == "http" and parsed_endpoint_url.scheme == "https":
+        http_port = 80 if port is None else int(port)
+        protocol_override_url = urlunparse((
+            "http",
+            f"{host}:{http_port}",
+            parsed_endpoint_url.path,
+            parsed_endpoint_url.params,
+            parsed_endpoint_url.query,
+            parsed_endpoint_url.fragment,
+        ))
+        if debug is True:
+            print(f"--------Debug endpoint protocol override--------\nUsing configured protocol=http endpoint: {protocol_override_url}")
+
+    if allow_http_fallback is False and protocol == "http" and parsed_endpoint_url.scheme == "https" and debug is True:
+        print("--------Debug endpoint protocol override--------\nHTTP fallback disabled, keeping HTTPS endpoint from connector.sds")
+
+    target_url = protocol_override_url if protocol_override_url is not None else endpoint_url
+
+    response = None
+    try:
+        response = requests.post(target_url, headers={"Content-Type": "text/xml;charset=UTF-8"}, data=data, **request_kwargs)
+    except requests.exceptions.SSLError as ssl_error:
+        ssl_error_text = str(ssl_error)
+        if "WRONG_CURVE" in ssl_error_text:
+            sys.exit(
+                f"TLS/SSL handshake failed for endpoint {target_url}. Error: {ssl_error_text}. "
+                "Detected OpenSSL curve/signature compatibility issue (WRONG_CURVE). "
+                "This is a platform TLS stack problem and cannot be fixed by ssl_verify. "
+                "Use a runtime with compatible OpenSSL or, only as temporary workaround, run with --protocol http --allow_http_fallback if your policy permits.")
+        sys.exit(
+            f"TLS/SSL handshake failed for endpoint {target_url}. Error: {ssl_error_text}. "
+            "Note: ssl_verify only controls certificate validation and does not fix protocol/curve mismatches like WRONG_CURVE.")
+    except requests.ConnectionError as connection_error:
+        parsed_url = urlparse(target_url)
+        fallback_url = None
+
+        if parsed_url.hostname and parsed_url.hostname != host:
+            fallback_netloc = host
+            if parsed_url.port is not None:
+                fallback_netloc = f"{host}:{parsed_url.port}"
+            fallback_url = urlunparse((parsed_url.scheme, fallback_netloc, parsed_url.path, parsed_url.params, parsed_url.query, parsed_url.fragment))
+
+        if fallback_url is not None:
+            if debug is True:
+                print(f"--------Debug endpoint fallback--------\nPrimary endpoint unreachable, retrying with configured host: {fallback_url}")
+            try:
+                response = requests.post(fallback_url, headers={"Content-Type": "text/xml;charset=UTF-8"}, data=data, **request_kwargs)
+            except requests.ConnectionError as fallback_error:
+                sys.exit(
+                    f"Connection refused by Konnektor. Endpoint: {target_url}. "
+                    f"Fallback endpoint: {fallback_url}. Primary error: {connection_error}. Fallback error: {fallback_error}")
+        else:
+            sys.exit(
+                f"Connection refused by Konnektor. Endpoint: {target_url}. Error: {connection_error}. "
+                "Check ip/port/firewall and endpoint host in connector.sds.")
+
+    if response is None:
+        sys.exit(f"Internal error: no response object after requesting endpoint {target_url}")
+    if response.status_code != 200:
+        response_excerpt = response.text[:500].replace("\n", " ") if response.text else ""
+        sys.exit(f"Got no successful response from Konnektor. Calling function: {sys._getframe(1).f_code.co_name}, "
+                 f"HTTP code: {response.status_code}, endpoint: {target_url}, response excerpt: {response_excerpt}")
+    if debug is True:
+        print(f"--------Debug response from {target_url}--------\n" + response.text)
     return response.text
 
 
@@ -255,6 +388,25 @@ def parseConnector(xmlString: str):
     root = tree.getroot()
     endpointEventService = None
     endpointCardService = None
+
+    def _extract_endpoint(service_node):
+        namespace = "{http://ws.gematik.de/conn/ServiceInformation/v2.0}"
+        endpoint_tls = service_node.find(f".//{namespace}EndpointTLS")
+        endpoint_plain = service_node.find(f".//{namespace}Endpoint")
+
+        preferred_tls = protocol == "https"
+
+        if preferred_tls and endpoint_tls is not None:
+            return endpoint_tls.attrib.get("Location")
+        if (not preferred_tls) and endpoint_plain is not None:
+            return endpoint_plain.attrib.get("Location")
+
+        if endpoint_tls is not None:
+            return endpoint_tls.attrib.get("Location")
+        if endpoint_plain is not None:
+            return endpoint_plain.attrib.get("Location")
+        return None
+
     c = Connector()
     c.productTypeVersion = root.find(".//{http://ws.gematik.de/int/version/ProductInformation/v1.1}ProductTypeVersion").text
     c.clientAuthMandatory = root.find(".//{http://ws.gematik.de/conn/ServiceDirectory/v3.1}ClientAutMandatory").text
@@ -266,15 +418,15 @@ def parseConnector(xmlString: str):
     for child in root.iter():
         if child.tag == "{http://ws.gematik.de/conn/ServiceInformation/v2.0}Service":
             if child.attrib["Name"] == "EventService":
-                for child2 in child:
-                    endpointEventService = child2.find(".//{http://ws.gematik.de/conn/ServiceInformation/v2.0}EndpointTLS")
-                    if endpointEventService is not None:
-                        endpointEventService = endpointEventService.attrib["Location"]
+                endpointEventService = _extract_endpoint(child)
             if child.attrib["Name"] == "CardService":
-                for child2 in child:
-                    endpointCardService = child2.find(".//{http://ws.gematik.de/conn/ServiceInformation/v2.0}EndpointTLS")
-                    if endpointCardService is not None:
-                        endpointCardService = endpointCardService.attrib["Location"]
+                endpointCardService = _extract_endpoint(child)
+
+    if debug is True:
+        print("--------Debug service endpoints from connector.sds--------")
+        print(f"EventService endpoint: {endpointEventService}")
+        print(f"CardService endpoint: {endpointCardService}")
+
     return [c], endpointEventService, endpointCardService
 
 
@@ -473,6 +625,27 @@ def checkErrors(xmlString: str):
     """
     tree = ET.ElementTree(ET.fromstring(xmlString))
     root = tree.getroot()
+
+    for child in root.iter():
+        if child.tag == "{http://schemas.xmlsoap.org/soap/envelope/}Fault":
+            faultcode = root.findall(".//faultcode")
+            faultstring = root.findall(".//faultstring")
+            detail_text = None
+
+            detail_nodes = root.findall(".//{http://ws.gematik.de/tel/error/v2.0}ErrorText")
+            if detail_nodes:
+                detail_text = detail_nodes[0].text
+
+            resolved_faultcode = faultcode[0].text if faultcode else "unknown"
+            resolved_faultstring = faultstring[0].text if faultstring else "SOAP fault without faultstring"
+
+            if detail_text:
+                sys.exit(
+                    f"The Konnektor returned a SOAP fault. Code:{resolved_faultcode} Message:{resolved_faultstring} Detail:{detail_text}")
+
+            sys.exit(
+                f"The Konnektor returned a SOAP fault. Code:{resolved_faultcode} Message:{resolved_faultstring}")
+
     for child in root.iter():
         # if an error tag is found there is an error returned from the Konnektor
         if child.tag == "{http://ws.gematik.de/tel/error/v2.0}Error":
@@ -503,10 +676,11 @@ def output(objects: list, sectionName: str):
 
 
 def main(args):
-    global verify_ssl, host, port, mandant, clientsystem, workplace, client_cert, debug
-    global mandant_wide, endpoint_url_eventservice, endpoint_url_cardservice, username, password
+    global verify_ssl, protocol, host, port, mandant, clientsystem, workplace, client_cert, debug
+    global mandant_wide, endpoint_url_eventservice, endpoint_url_cardservice, username, password, allow_http_fallback
     host = args.url
     mandant = args.mandant
+    protocol = args.protocol
     port = args.port
     clientsystem = args.clientsystem
     workplace = args.workplace
@@ -517,6 +691,7 @@ def main(args):
     client_cert = (args.cert, args.certkey)
     username = args.username
     password = args.password
+    allow_http_fallback = args.allow_http_fallback
     connectorResponse = requestConnector()
     connector = parseConnector(connectorResponse)
     endpoint_url_eventservice = connector[1]
@@ -549,10 +724,13 @@ def main(args):
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument(
+    '-t', '--protocol', help="Protocol to use (http or https)", required=False, default="https"
+)
+arg_parser.add_argument(
     '-u', '--url', help="IP address or FQDN of the Konnektor", required=True
 )
 arg_parser.add_argument(
-    '-p', '--port', help="Webinterface port", required=True
+    '-p', '--port', help="Webinterface port", required=False, default=None
 )
 arg_parser.add_argument(
     '-m', '--mandant', help="Mandant ID", required=True
@@ -583,6 +761,9 @@ arg_parser.add_argument(
 )
 arg_parser.add_argument(
     '--mandant_wide', help="Enable mandant wide terminals and cards.", action='store_true'
+)
+arg_parser.add_argument(
+    '--allow_http_fallback', help="Allow rewriting HTTPS service endpoints to HTTP when --protocol=http is set.", action='store_true'
 )
 args = arg_parser.parse_args()
 main(args)
